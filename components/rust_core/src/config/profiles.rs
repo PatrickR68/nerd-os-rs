@@ -696,9 +696,9 @@ mod tests {
         assert_eq!(
             r.0,
             [
-                "pool_balance=30",
                 "autofanspeed=0",
                 "fanspeed=40",
+                "pool_balance=30",
                 "profile_act=1"
             ]
         );
