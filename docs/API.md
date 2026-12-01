@@ -375,7 +375,7 @@ Send a test message to the configured webhook. Requires OTP.
 
 ### Profiles
 
-Up to 5 named sets of ASIC and fan settings to switch between, e.g. from a home automation: faster with a solar surplus, quieter at night. A profile holds only the settings it lists; applying it changes those like `PATCH /api/v2/settings` and needs **no restart**. Pool settings are not part of a profile.
+Up to 5 named sets of ASIC, fan and pool balance settings to switch between, e.g. from a home automation: faster with a solar surplus, quieter at night. A profile holds only the settings it lists; applying it changes those like `PATCH /api/v2/settings` and needs **no restart**. The other pool settings are not part of a profile; the balance only has an effect in dual pool mode (a changed balance reconnects the pools).
 
 A device that never had profiles (new, or updated from a version without them) gets a profile `default` with its current settings on the first profiles request, marked active.
 
@@ -385,6 +385,7 @@ Settings a profile may hold (names as in `PATCH /api/v2/settings`; other members
 |---|---|---|
 | `frequency` | number | ASIC frequency in MHz (> 0) |
 | `coreVoltage` | number | core voltage in mV (> 0) |
+| `poolBalance` | number | share of the primary pool in percent, 1-99 |
 | `fans` | array | up to 2 channels: `mode`, `manualSpeed`, `overheatTemp`, `pid` (`targetTemp`, `p`, `i`, `d`) |
 
 #### `GET /api/v2/profiles`
@@ -395,7 +396,7 @@ Settings a profile may hold (names as in `PATCH /api/v2/settings`; other members
   "active": 1,
   "profiles": [
     { "id": 0, "name": "Normal", "settings": { "frequency": 600, "coreVoltage": 1120 } },
-    { "id": 1, "name": "Quiet", "settings": { "frequency": 525, "coreVoltage": 1085, "fans": [{ "mode": 0, "manualSpeed": 40 }] } }
+    { "id": 1, "name": "Quiet", "settings": { "frequency": 525, "coreVoltage": 1085, "poolBalance": 30, "fans": [{ "mode": 0, "manualSpeed": 40 }] } }
   ]
 }
 ```

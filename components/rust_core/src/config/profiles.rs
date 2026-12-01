@@ -1,9 +1,10 @@
 //! Settings profiles: up to [`MAX_PROFILES`] named sets of ASIC and fan
-//! settings that a home automation switches between (e.g. overclocked while
-//! the PV system has a surplus, quieter at night). A profile holds a subset
-//! of the `PATCH /api/v2/settings` body (see [`KEYS`]); applying it goes the
-//! same way as that PATCH and takes effect without a restart. Pool settings
-//! are not part of a profile.
+//! settings and the dual pool balance that a home automation switches
+//! between (e.g. overclocked while the PV system has a surplus, quieter at
+//! night). A profile holds a subset of the `PATCH /api/v2/settings` body (see
+//! [`KEYS`]); applying it goes the same way as that PATCH and takes effect
+//! without a restart. The other pool settings are not part of a profile. The
+//! balance only has an effect in dual pool mode.
 //!
 //! The profiles are one JSON array in their own NVS blob; applying one only
 //! writes the normal config (and the index of the profile last applied).
@@ -30,7 +31,7 @@ pub const MAX_NAME: usize = 32;
 pub const MAX_BLOB: usize = 2048;
 
 /// The settings a profile may hold (`PATCH /api/v2/settings` names).
-pub const KEYS: [&str; 3] = ["frequency", "coreVoltage", "fans"];
+pub const KEYS: [&str; 4] = ["frequency", "coreVoltage", "poolBalance", "fans"];
 /// The members of a fan channel, and of its `pid` object.
 const FAN_KEYS: [&str; 3] = ["mode", "manualSpeed", "overheatTemp"];
 const PID_KEYS: [&str; 4] = ["targetTemp", "p", "i", "d"];
@@ -135,6 +136,8 @@ pub fn settings(v: &Json) -> Option<Json> {
     for (k, v) in pick(v, &KEYS) {
         let v = match k.as_slice() {
             b"frequency" | b"coreVoltage" => is_uint(&v, 1, 0xffff).then_some(v)?,
+            // share of the primary pool in percent, as the UI allows it
+            b"poolBalance" => is_uint(&v, 1, 99).then_some(v)?,
             _ => {
                 let fans = v.as_array()?;
                 if fans.len() > 2 {
@@ -264,9 +267,15 @@ fn with<T>(f: impl FnOnce(&mut Vec<Profile>) -> T) -> T {
 }
 
 /// The profile settings of a `GET /api/v2/settings` document: frequency,
-/// core voltage, the fans.
+/// core voltage, pool balance, the fans. A balance outside 1-99 (the device
+/// may report 0 when it never had one) is left out.
 pub fn from_settings(doc: &Json) -> Option<Json> {
-    settings(doc)
+    let kept = members(doc)
+        .iter()
+        .filter(|(k, v)| k.as_slice() != b"poolBalance" || is_uint(v, 1, 99))
+        .cloned()
+        .collect();
+    settings(&Json::Obj(kept))
 }
 
 /// Creates the profile "default" from `current()` (the settings document)
@@ -487,7 +496,7 @@ mod tests {
         assert_eq!(list[0].name, b"OC");
         assert_eq!(
             String::from_utf8(list[0].settings.serialize()).unwrap(),
-            r#"{"frequency":1000,"coreVoltage":1350,"fans":[{"mode":2,"pid":{"targetTemp":60,"p":6}}]}"#
+            r#"{"frequency":1000,"coreVoltage":1350,"poolBalance":70,"fans":[{"mode":2,"pid":{"targetTemp":60,"p":6}}]}"#
         );
         // stored and read back unchanged
         assert_eq!(parse_stored(&serialize(&list)), list);
@@ -541,6 +550,35 @@ mod tests {
         *PROFILES.lock().unwrap() = None;
         ensure_default(doc);
         assert!(list().0.is_empty());
+    }
+
+    #[test]
+    fn pool_balance_is_one_to_ninetynine() {
+        let p = |b: &str| {
+            parse_patch(
+                format!(r#"{{"profiles":[{{"name":"x","settings":{{"poolBalance":{b}}}}}]}}"#)
+                    .as_bytes(),
+            )
+        };
+        assert!(p("1").is_ok() && p("99").is_ok());
+        for bad in ["0", "100", "-5", "50.5", r#""50""#] {
+            assert_eq!(p(bad), Err(Error::BadSettings), "{bad}");
+        }
+        // a device in failover may report 0: the balance is just left out
+        let doc = |b: u16| {
+            ajson::deserialize(
+                format!(r#"{{"frequency":600,"coreVoltage":1150,"poolBalance":{b}}}"#).as_bytes(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            from_settings(&doc(30))
+                .unwrap()
+                .get("poolBalance")
+                .as_uint(0xffff),
+            Some(30)
+        );
+        assert!(from_settings(&doc(0)).unwrap().get("poolBalance").is_null());
     }
 
     #[test]
@@ -654,8 +692,16 @@ mod tests {
         assert!(store(list));
         let mut r = Rec::default();
         assert_eq!(apply(1, &mut r).as_deref(), Some(&b"Quiet"[..]));
-        // the pool settings are not part of a profile
-        assert_eq!(r.0, ["autofanspeed=0", "fanspeed=40", "profile_act=1"]);
+        // the pool mode is not part of a profile, the balance is
+        assert_eq!(
+            r.0,
+            [
+                "pool_balance=30",
+                "autofanspeed=0",
+                "fanspeed=40",
+                "profile_act=1"
+            ]
+        );
         let mut r = Rec::default();
         assert_eq!(apply(0, &mut r).as_deref(), Some(&b"Normal"[..]));
         assert!(

@@ -72,6 +72,8 @@ export class ProfilesComponent implements OnInit {
     return {
       frequency: c.frequency,
       coreVoltage: c.coreVoltage,
+      // 1-99 (primary pool in %); the device may report 0 without a balance
+      ...(c.poolBalance >= 1 && c.poolBalance <= 99 ? { poolBalance: c.poolBalance } : {}),
       fans: (c.fans ?? []).map(f => ({
         mode: f.mode, manualSpeed: f.manualSpeed, overheatTemp: f.overheatTemp,
         pid: { targetTemp: f.pid.targetTemp, p: f.pid.p, i: f.pid.i, d: f.pid.d },
