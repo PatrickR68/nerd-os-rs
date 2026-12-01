@@ -495,7 +495,14 @@ export class EditComponent implements OnInit {
   /** The profile settings of the form's values. */
   private formProfile(): IProfileSettings {
     const f = this.form.getRawValue();
-    return { frequency: f.frequency, coreVoltage: f.coreVoltage, fans: this.fansOf(f) };
+    const balance = Number(f.poolBalance);
+    return {
+      frequency: f.frequency,
+      coreVoltage: f.coreVoltage,
+      // 1-99 (primary pool in %); the device may report 0 without a balance
+      ...(balance >= 1 && balance <= 99 ? { poolBalance: balance } : {}),
+      fans: this.fansOf(f),
+    };
   }
 
   /** Profile settings as a string to compare, numbers typed in as text included. */
@@ -504,6 +511,7 @@ export class EditComponent implements OnInit {
     return JSON.stringify({
       frequency: n(s.frequency),
       coreVoltage: n(s.coreVoltage),
+      poolBalance: n(s.poolBalance),
       fans: (s.fans ?? []).map(f => ({
         mode: n(f.mode), manualSpeed: n(f.manualSpeed), overheatTemp: n(f.overheatTemp),
         pid: [n(f.pid?.targetTemp), n(f.pid?.p), n(f.pid?.i), n(f.pid?.d)],
@@ -523,6 +531,7 @@ export class EditComponent implements OnInit {
     };
     set('frequency', s.frequency);
     set('coreVoltage', s.coreVoltage);
+    set('poolBalance', s.poolBalance);
     const names = [
       ['autofanspeed', 'manualFanSpeed', 'overheat_temp', 'pidTargetTemp', 'pidP', 'pidI', 'pidD'],
       ['fan1Mode', 'fan1ManualSpeed', 'fan1OverheatTemp', 'fan1PidTargetTemp', 'fan1PidP', 'fan1PidI', 'fan1PidD'],
