@@ -491,14 +491,15 @@ pub fn set_pins(sclk: c_int, mosi: c_int, miso: c_int, cs: c_int, rst: c_int, ir
     };
 }
 
-/// The ETH MAC: the base MAC, locally administered, last bit flipped.
+/// The ETH MAC: the WiFi station MAC (the eFuse base MAC), so the router
+/// sees one device and hands out the same IP over WiFi and LAN. WiFi is
+/// stopped once ETH has an IP, so both are not up at the same time.
 fn eth_mac() -> [u8; 6] {
-    let Some(mut mac) = sys::efuse_mac() else {
-        return [0x02, 0, 0, 0, 0, 0x01];
-    };
-    mac[0] = (mac[0] & 0xFE) | 0x02;
-    mac[5] ^= 0x01;
-    mac
+    eth_mac_from(sys::efuse_mac())
+}
+
+fn eth_mac_from(base: Option<[u8; 6]>) -> [u8; 6] {
+    base.unwrap_or([0x02, 0, 0, 0, 0, 0x01])
 }
 
 fn hw_reset(rst: c_int) {
@@ -775,5 +776,17 @@ pub(crate) mod api {
     /// The network manager's hooks: a new IP, a lost link.
     pub fn w5500_set_hooks(got_ip: Option<Hook>, link_down: Option<Hook>) {
         *HOOKS.lock().unwrap_or_else(|e| e.into_inner()) = (got_ip, link_down);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eth_mac_is_the_wifi_mac() {
+        let base = [0x24, 0x58, 0x7C, 0x11, 0x22, 0x33];
+        assert_eq!(eth_mac_from(Some(base)), base);
+        assert_eq!(eth_mac_from(None), [0x02, 0, 0, 0, 0, 0x01]);
     }
 }
