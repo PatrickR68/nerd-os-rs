@@ -20,8 +20,8 @@ and the header fields.
 Without a pool, the miner has to do the pool's work itself. The node offers
 that work through `getblocktemplate` (BIP 22/23): a JSON document with every
 transaction the node wants in the next block. On mainnet this document is
-**around 4 MB of JSON**, up to 8 MB for a full block, with about 2,000 to
-6,000 transactions in hex. The miner is
+**around 4 to 5 MB of JSON**, up to 8 MB for a full block, with about 2,000
+to 7,500 transactions in hex. The miner is
 an ESP32-S3 microcontroller with 8 MB of PSRAM, of which roughly 7 MB are
 free while mining.
 
@@ -81,11 +81,15 @@ The option is still marked experimental.
 
 | Field | Value |
 |---|---|
-| Host | the node's IP address |
-| Port | the RPC port: 8332 (mainnet), 48332 (testnet4), 38332 (signet), 18443 (regtest) |
-| User | your payout address; a `.worker` suffix is ignored |
-| Password | `miner:<password>`, i.e. RPC user and password |
+| Node Address | the node's IP address or hostname |
+| RPC Port | 8332 (mainnet), 48332 (testnet4), 38332 (signet), 18443 (regtest) |
+| RPC Login | `miner:<password>`, i.e. RPC user and password |
+| Payout Address | your address; a `.worker` suffix is ignored |
 | Block Size | the largest block the miner builds (default 512 kB), see [The block size](#the-block-size) |
+
+The first three say how to reach the node, the last two what goes into the
+block. Each pool has its own values, so two nodes in dual-pool mode can
+differ.
 
 The payout address can be any address type of the Bitcoin networks: `bc1q…`,
 `bc1p…` (Taproot), `1…`, `3…`, and the `tb1…`, `bcrt1…`, `m…`, `n…`, `2…`
@@ -119,15 +123,18 @@ To get there, the miner builds the coinbase transaction itself:
   - 8 bytes of extranonce: 4 bytes fixed per miner (the last three bytes of
     its MAC address and the pool slot, so two miners paying to the same
     address never do the same work) and 4 bytes the job builder rolls.
-- **Outputs:** the whole `coinbasevalue` (block subsidy plus all fees) to
-  your payout address, and the template's `default_witness_commitment` (the
-  SegWit commitment, BIP 141) as a second, zero-value output.
+- **Outputs:** the block subsidy plus the fees of the transactions in the
+  block to your payout address, and the SegWit commitment (BIP 141) as a
+  second, zero-value output. With the whole template that is
+  `coinbasevalue` and the template's `default_witness_commitment`; with a
+  smaller block (see [The block size](#the-block-size)) the miner computes
+  both for the transactions it keeps.
 
 The coinbase is split right before the extranonce: everything before it
 becomes the job's coinbase prefix, everything after it the suffix, exactly
 the shape an SV2 pool would send.
 
-The **merkle branches** come from the transaction IDs in the template: the
+The **merkle branches** come from the IDs of the block's transactions: the
 hashes the coinbase has to be combined with, level by level, to reach the
 merkle root. A block of 4,000 transactions needs 12 of them.
 
@@ -150,20 +157,33 @@ valid, broadcasts it.
 
 A full block is up to ~4 MB, and as hex for the RPC call twice that. The
 miner never builds it in memory: it streams the hex straight from the
-template's transactions to the network connection in 4 KB pieces.
+template's transactions to the network connection in 4 KB pieces. How long
+that takes, and why the miner keeps blocks smaller by default, is in
+[The block size](#the-block-size).
 
 ### Receiving the template
 
 The template is read with a **streaming JSON parser**, as it arrives over
 the network. The parser keeps only what it needs (version, previous block
 hash, bits, time, height, coinbase value, witness commitment, and per
-transaction its ID and raw data) and skips everything else. The transaction
-hex is decoded to bytes on the fly, so the 4 to 8 MB of JSON never exist in
-memory at once; what stays is the raw transaction data, up to ~4 MB.
+transaction its ID, wtxid, fee, dependencies and raw data) and skips
+everything else. The transaction hex is decoded to bytes on the fly, so the
+4 to 8 MB of JSON never exist in memory at once; what stays is the raw data
+of the transactions the block will carry: up to ~4 MB for the whole
+template, at most the block size otherwise.
 
-On the miner this takes **11 to 14 seconds** for a mainnet template: about
-9 to 10 seconds of network transfer and about 2.5 seconds of parsing. A PC
-does the same in 40 ms. The microcontroller is the limit here, not the node.
+On the miner this takes **10 to 18 seconds** for a mainnet template, longer
+the more transactions it has (we measured 11.2 s for 3.9 MB of JSON with
+2,736 transactions and 18.2 s for 4.8 MB with over 7,000): most of it
+network transfer, a few seconds of parsing. A PC does
+the same in 40 ms. The microcontroller is the limit here, not the node.
+
+Each new template is one line in the system log, with what the miner now
+works on:
+
+```
+GBT: template for height 979789: 156 transactions (63 kB, at most 64 kB), reward 3.12500000 BTC + 0.00216363 BTC fees, read in 10554 ms, job 1 (new block)
+```
 
 ### Bridging those seconds with an empty block
 
@@ -180,7 +200,8 @@ it: only the coinbase, no transactions. It needs very little for that:
 
 A few hundred milliseconds later, the ASICs hash on the new block. When the
 full template has been read, it replaces the empty job. A block found in
-between is valid; it just carries no transaction fees.
+between is valid; it just carries no transaction fees. It is also the
+fastest block to hand over: 188 bytes, at the node within 50 to 250 ms.
 
 The miner does not wait for new blocks by asking repeatedly. It calls
 `waitfornewblock`, and the node answers the moment a block arrives. We
@@ -198,28 +219,133 @@ block wait for the next one.
 
 ### The block size
 
-A found block has to get from the miner to the node over Wi-Fi, as hex,
-before the node can pass it on; every second of that is a second in which
-someone else may find the block first (about 1/600 of the reward per
-second). Measured on a Q1373 through the proposal proxy, the upload runs at
-about **350 kB of block per second**: a full mainnet block of 1.75 MB took
-**4.9–5.2 s**, a block of 512 kB **1.5–1.6 s**, an empty block (188 bytes)
-**50–250 ms** from the share to the node's answer. Once the node has the
-block, it relays it as a compact block, which hardly depends on its size.
+A found block has to get from the miner to the node, as hex, before the
+node can pass it on; every second of that is a second in which someone
+else may find the block first (about 1/600 of the reward per second). The
+upload runs at about **490 kB of block per second over Wi-Fi** and
+**335 kB/s over LAN**: a full mainnet block of ~1.85 MB takes 3.5–3.9 s
+over Wi-Fi and 5.5 s over LAN, a block of 512 kB about 1.1 s and 1.6 s, an
+empty block (188 bytes) 50–250 ms from the share to the node's answer.
+Once the node has the block, it relays it as a compact block, which hardly
+depends on its size.
+
+The first series of measurements, on a Q1373 over Wi-Fi, still with lwIP's
+default TCP send buffer of 5.7 KB (~340 kB/s), each block checked by a
+mainnet node through the proposal proxy (see
+[How we validated it](#how-we-validated-it)), all valid:
+
+| Block | Upload (at the proxy) | Share to the node's answer (on the miner) | Fees (one of the blocks) |
+|---|---|---|---|
+| empty, 188 bytes | 2–5 ms | 50–250 ms | none |
+| 64 kB, 225–268 transactions | 0.17–0.19 s | 0.25–0.27 s | 36,311 sat |
+| 512 kB, 1,300–2,300 transactions | 1.50–1.61 s | 1.56–1.89 s | 83,360 sat |
+| full template, 1.75 MB, 4,870–4,941 transactions | 4.88–5.18 s | 5.3 s | 171,168 sat |
+
+With a send buffer of 32 KB, the upload no longer waits for the ACKs every
+few KB: over Wi-Fi a full block of 1.83–1.89 MB then took **3.46–3.93 s**
+(~490 kB/s). Over LAN (the W5500 Ethernet of the Q1373 and of the
+NerdQAxe++ LAN module, its SPI bus at 20 MHz) a full block took 5.2–5.5 s
+(~335 kB/s) with either buffer: there the W5500 path is the limit, about a
+quarter of what the 20 MHz bus could carry. A template took 18–20 s over
+LAN. The node's own check took under 1 ms for an empty block and up to
+32 ms for a full one. The spread of the small blocks (50 to 250 ms) most likely
+comes from the Wi-Fi power saving, in which the ESP32 sleeps between the
+access point's beacons; we have not measured that separately.
+
+The numbers make the trade-off plain. The fees of the full block were
+0.05 % of its reward (171,168 sat against 3.125 BTC of subsidy); the 4 to
+5.5 seconds of uploading a full block cost about 0.7 to 0.9 % (4/600 to
+5.5/600). The transactions are ordered
+by value, so the first ones carry most of the fees: the 512 kB block, 30 %
+of the full size, had about half of them, and 64 kB still about a fifth
+(blocks of different templates, minutes apart). Fees change
+with the mempool, though: the log line above shows 0.0022 BTC in 64 kB at
+another moment.
 
 So the miner caps the block: *Block Size* in the settings of the GBT pool
 (each pool has its own) offers empty, 64 kB, 256 kB, **512 kB (the
-default, ~1.6 s)**, 1 MB, 2 MB and the full template.
-The miner takes the template's transactions in the node's order, the most
-valuable first, and keeps each one that still fits and whose parents
-(`depends`) are kept. The coinbase gets the subsidy (`coinbasevalue` minus
-all fees) plus the fees of the transactions kept, and a witness commitment
-(BIP 141) the miner computes over them from their wtxids. A template with
-an unknown fee is refused. The fees are small next to the subsidy: in the
-measurement, the 512 kB block carried 83,360 sat of fees and the full one
-171,168 sat, against 3.125 BTC of subsidy. The size applies from the next
+default)**, 1 MB, 2 MB and the full template. The times next to them in
+the settings are those of the first series, so on the safe side for both
+links. The size counts the
+raw bytes of the transactions (with their witness data), in kB of 1,000
+bytes; header and coinbase add about 200 bytes. It applies from the next
 block on. It does not shorten reading the template: the node's answer has
 the fields the miner needs after the transactions.
+
+### How a smaller block is built from the template
+
+The node builds its template for a full block and does not take a size
+from the miner, so the miner cuts the block down itself, while it reads
+the template:
+
+1. **The order is the node's.** Bitcoin Core fills a template by fee rate:
+   it takes the transaction, or the group of a transaction with its
+   unconfirmed parents, that pays the most per byte, then the next one. The
+   list is therefore roughly ordered by fee per byte, and a parent always
+   comes before its children. Each transaction names its parents in the template by
+   their position (`depends`).
+2. **One pass, keep or drop.** The parser goes through the transactions as
+   they arrive. When one is complete, it is kept if it still fits into the
+   size *and* all its parents were kept; otherwise its data is dropped at
+   once. The pass does not stop at the first transaction that does not
+   fit: a large one is skipped, and smaller ones after it can still fill
+   the block. A child whose parent was dropped is dropped too, since a
+   block may not contain a transaction without the one it spends from.
+3. **The coinbase value.** `coinbasevalue` is the subsidy plus the fees of
+   *all* transactions of the template. The miner adds up every fee while
+   reading, so the subsidy is `coinbasevalue` minus that sum, and the
+   coinbase pays the subsidy plus the fees of the transactions kept. If
+   the node does not know a fee (BIP 22 allows that), the subsidy cannot
+   be worked out, and the template is refused.
+4. **The merkle root** is built from the IDs of the transactions kept,
+   as for any block.
+5. **The witness commitment.** The node's `default_witness_commitment`
+   covers all its transactions, so it is wrong for a smaller block. The
+   miner builds it the way BIP 141 defines it: a second merkle tree over
+   the wtxids (the IDs including the witness data) of the transactions
+   kept, with zero in the coinbase's place, then the double SHA-256 of
+   that root and 32 zero bytes, the "witness reserved value" that the
+   coinbase carries as its witness. The result goes into an output script
+   `OP_RETURN aa21a9ed <32 bytes>`.
+
+An example with three transactions: A (12 bytes, fee 100), B (10 bytes,
+fee 50, spends from A) and C (3 bytes, fee 7). With room for 11 bytes, A
+does not fit, B is dropped with it, and C fits: the block has C, and the
+coinbase the subsidy plus 7. With room for 22 bytes, A and B fit, C no
+longer does: plus 150. These are cases of the firmware's tests.
+
+The order makes the cut cheap in value: the first transactions pay the
+most per byte, so a small block keeps the bulk of the fees. A smaller
+block of a valid template stays valid in every other respect as well, it
+only has fewer transactions: its weight and its signature operations can
+only be lower.
+
+### What an empty block looks like
+
+These 188 bytes are all that goes to the node for an empty block, as hex.
+It is one the miner found on the proposal proxy's easy target, on top of
+block 979,768:
+
+| Bytes | Field | Value |
+|---|---|---|
+| 4 | version | `0x25884000` (with rolled version bits) |
+| 32 | previous block | `…c694efb2…77567b41`, block 979,768 |
+| 32 | merkle root | the coinbase's txid: it is the only transaction |
+| 4 | time | 1797058208 |
+| 4 | bits | the difficulty target (here the proxy's easy one) |
+| 4 | nonce | `0x441aa295` |
+| 1 | transaction count | 1 |
+| 4 | coinbase version | 1 |
+| 1 + 36 | input | the null input of a coinbase |
+| 1 + 25 | scriptSig | `03 39f30e` (height 979,769), `0c` `/nerd-os-rs/`, extranonce `f5f878 00 000240f5` |
+| 4 | sequence | `ffffffff` |
+| 1 + 8 | output count, value | 1 output of 312,500,000 sat (3.125 BTC, the subsidy) |
+| 1 + 22 | output script | `0014 9f00bf…f753`, the payout address (P2WPKH) |
+| 4 | lock time | 0 |
+
+The extranonce is the miner's three MAC bytes, the pool slot and the four
+bytes the job builder rolled. Without transactions the block needs no
+witness commitment, so the coinbase is serialized without witness data.
 
 ### Making sure the coinbase is right
 
@@ -259,9 +385,9 @@ give the same result for every address type of every Bitcoin network.
 | | |
 |---|---|
 | Block template size | One template in memory, up to the largest possible block (~4 MB of transaction data, 8 MB of JSON). Tested with 3.67 MB. |
-| Time per template | 11–14 s on mainnet, 20 s for a maximally full block. Bridged by the empty block. |
+| Time per template | 10–18 s on mainnet, 20 s for a maximally full block. Bridged by the empty block. |
 | Fees | A block found in the first seconds after a new block is empty (no fees). Transactions that arrive after a block are not in the miner's block until the next one. The block size (default 512 kB) keeps the most valuable transactions only. |
-| Block upload | About 350 kB/s over Wi-Fi: ~1.6 s for 512 kB, ~5 s for a full block. |
+| Block upload | About 490 kB/s over Wi-Fi, 335 kB/s over LAN: ~1.1 to 1.6 s for 512 kB, ~4 to 5.5 s for a full block. |
 | Networks | Bitcoin only: mainnet, testnet, signet, regtest. Other SHA-256 coins differ in more than the address format (subsidy, version bits, no SegWit) and are not supported. |
 | Node version | Bitcoin Core 29+ for the empty block and the instant block notice; older versions poll every 2 s and have no empty block. |
 | Transport | Plain HTTP. Use a restricted RPC user (see above) and keep the node in your LAN. |
@@ -289,7 +415,11 @@ and the coinbase paid the subsidy plus exactly the fees.
   size;
 - the client against a simulated node: one template per block, the empty
   job, long polling, the hold during updates, the stuck node rule, and the
-  chunked upload of a block.
+  chunked upload of a block;
+- the block size: which transactions fit (with their dependencies), the
+  coinbase value, and the witness commitment against a vector from a
+  mainnet template (13 transactions, from an implementation that gave
+  Core's commitment for all 4,870 of that template).
 
 **3. The miner on regtest.** A Q1373 miner mined against regtest
 nodes running Bitcoin Core 25.1 and 31.0. It mined blocks with and without
@@ -339,6 +469,11 @@ was **valid**. That covers the coinbase, all the real transactions, the
 witness commitment, version rolling, the extranonce, the empty block and
 the upload, everything except a real proof of work.
 
+A second series measured the block sizes: 28 blocks, empty, 64 kB, 512 kB
+and full, all **valid**, including the witness commitment the miner
+computes itself for a smaller block. The times are in
+[The block size](#the-block-size).
+
 **7. Long runs.** Solo mining as the only pool ran past one hour without a
 watchdog restart, and survived a failed GitHub update (the template was
 freed within a second). On mainnet the miner has mined across many block
@@ -352,8 +487,8 @@ to 6.
 
 | File | What it does |
 |---|---|
-| `components/rust_core/src/pool/gbt.rs` | coinbase, merkle branches, header, block, payout addresses |
-| `components/rust_core/src/pool/gbt_parse.rs` | the streaming template parser |
+| `components/rust_core/src/pool/gbt.rs` | coinbase, merkle branches, witness commitment, header, block, payout addresses |
+| `components/rust_core/src/pool/gbt_parse.rs` | the streaming template parser, the block size |
 | `components/rust_core/src/pool/gbt_client.rs` | the RPC loop: long polling, the empty block, shares, `submitblock` |
 | `components/rust_core/src/pool/manager.rs` | the connection to the pool manager, the job hook, the coinbase verification |
 | `components/rust_core/examples/gbt_regtest.rs` | the PC prototype that mines on a regtest node |
