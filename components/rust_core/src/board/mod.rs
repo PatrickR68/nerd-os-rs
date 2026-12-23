@@ -175,6 +175,14 @@ const QAXE_HAT: EthPins = EthPins {
     miso: 16,
     cs: 21,
 };
+/// NerdQX: GPIO2 is TEMP_A0 of the TMP451 mux, so SCLK moves to GPIO4
+/// (BAT_ADC of the T-Display-S3, routed to header pin 9 by a hardware mod).
+const NERDQX_ETH: EthPins = EthPins {
+    sclk: 4,
+    mosi: 12,
+    miso: 16,
+    cs: 21,
+};
 const GAIA_ETH: EthPins = EthPins {
     sclk: 10,
     mosi: 3,
@@ -1408,9 +1416,9 @@ impl Board {
             NerdAxeGaia => Some(GAIA_ETH),
             NerdAxe | NerdAxeGamma | Q1370 | Q1373 => None,
             // the CAN HAT uses GPIO16/21; the temperature muxes' select
-            // lines are GPIO2/12 (SCLK/MOSI)
+            // lines are GPIO2/12 (SCLK/MOSI), on the NerdQX GPIO2/3
             _ if hw.has_can_ext => None,
-            NerdQX if hw.has_mux[0] => None,
+            NerdQX if hw.has_mux[0] => Some(NERDQX_ETH),
             NerdOctaxeGamma if hw.has_mux[0] || hw.has_mux[1] => None,
             _ => Some(QAXE_HAT),
         }
@@ -1842,6 +1850,11 @@ mod tests {
         assert_eq!(board(NerdQAxePlus).eth_pins(), Some(QAXE_HAT));
         assert_eq!(board(Q1370).eth_pins(), None);
         assert_eq!(board(NerdAxeGaia).eth_pins(), Some(GAIA_ETH));
+        // NerdQX: SCLK on GPIO4 with the TMP451 mux, the HAT pins without
+        let qx = board(NerdQX);
+        assert_eq!(qx.eth_pins(), Some(QAXE_HAT));
+        qx.hw().has_mux[0] = true;
+        assert_eq!(qx.eth_pins(), Some(NERDQX_ETH));
         assert!(board(Q1370).has_ethernet());
         assert!(board(Q1373).has_can_extension());
         assert!(!board(NerdAxe).has_can_extension());
