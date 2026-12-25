@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
-import { Observable } from 'rxjs';
+import { EMPTY, Observable, interval } from 'rxjs';
+import { catchError, shareReplay, startWith, switchMap } from 'rxjs/operators';
 
 import { ISystemV2 } from '../../models/ISystemV2';
 import { SystemService } from '../../services/system.service';
@@ -45,8 +46,14 @@ export class HomeGaiaComponent extends HomeComponent {
 
   private readonly sysService = inject(SystemService);
 
-  // Wi-Fi details, device model and firmware version for the uptime card and footer
-  public sysInfo$: Observable<ISystemV2> = this.sysService.getSystemV2();
+  // Network details, device model and firmware version for the uptime card and
+  // footer. Polled, so the card follows a change between LAN and WiFi without a
+  // reload. switchMap drops a request that hangs because the link went away.
+  public sysInfo$: Observable<ISystemV2> = interval(10000).pipe(
+    startWith(0),
+    switchMap(() => this.sysService.getSystemV2().pipe(catchError(() => EMPTY))),
+    shareReplay({ refCount: true, bufferSize: 1 }),
+  );
 
   /**
    * stroke-dasharray for a circular gauge ring (r=42 => circumference ~263.9).
