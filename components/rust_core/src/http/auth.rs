@@ -357,7 +357,8 @@ pub fn origin_header(len: usize, value: Option<&[u8]>) -> Option<&[u8]> {
 /// requester must have a private address or be on the link of `own_ip`, the
 /// miner's address of the connection (also when the `Origin` names the
 /// device, `localhost` or `*.local`), and an `Origin`, if sent, must name
-/// the device, `localhost`, a `.local` host, a private IPv4 or IPv6 address
+/// the device (also as `<hostname>.fritz.box`, its name in the DNS of a
+/// FRITZ!Box), `localhost`, a `.local` host, a private IPv4 or IPv6 address
 /// or an IPv6 address on the link of `own_ip`.
 pub fn network_allowed(
     ap_mode: bool,
@@ -379,6 +380,9 @@ pub fn network_allowed(
         return false;
     };
     host == hostname
+        || host
+            .strip_suffix(b".fritz.box")
+            .is_some_and(|name| name.eq_ignore_ascii_case(hostname))
         || host == b"localhost"
         || host.ends_with(b".local")
         || parse_ipv4(host).is_some_and(|ip| ip != u32::MAX && is_private(ip))
@@ -529,6 +533,35 @@ mod tests {
         assert!(!check("8.8.8.8", "192.168.1.5", None));
         assert!(!check("::ffff:8.8.8.8", "::ffff:192.168.1.5", None));
         assert!(!check("::1:c0a8:105", "::", None));
+    }
+
+    #[test]
+    fn the_fritz_box_name_of_the_device_is_its_own_origin() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let check = |peer, own, origin: &[u8]| {
+            super::network_allowed(false, ip(peer), ip(own), Some(origin), b"NerdQX")
+        };
+        let v6 = |origin| check("2001:db8:1:2::b", "2001:db8:1:2::a", origin);
+        let v4 = |origin| check("192.168.1.6", "192.168.1.5", origin);
+        // a browser sends the name in lower case
+        assert!(v6(b"http://nerdqx.fritz.box"));
+        assert!(v4(b"http://nerdqx.fritz.box"));
+        assert!(v4(b"http://nerdqx.fritz.box:80/x"));
+        // another device, another domain
+        for origin in [
+            &b"http://other.fritz.box"[..],
+            b"http://fritz.box",
+            b"http://x.nerdqx.fritz.box",
+            b"http://nerdqx.fritz.box.evil.example",
+            b"http://nerdqx.evil.example",
+            b"http://nerdqxfritz.box",
+        ] {
+            assert!(!v6(origin) && !v4(origin));
+        }
+        // the Origin does not admit a requester from outside
+        let own = "2001:db8:1:2::a";
+        assert!(!check("2001:db8:1:3::b", own, b"http://nerdqx.fritz.box"));
+        assert!(!check("8.8.8.8", own, b"http://nerdqx.fritz.box"));
     }
 
     #[test]
