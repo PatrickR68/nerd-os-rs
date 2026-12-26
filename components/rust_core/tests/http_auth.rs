@@ -276,6 +276,7 @@ fn network_check_matches_reference_except_origin() {
         let current = auth::network_allowed(
             ap,
             std::net::IpAddr::V4(ip.into()),
+            std::net::Ipv6Addr::UNSPECIFIED.into(),
             origin.as_deref(),
             &hostname,
         );

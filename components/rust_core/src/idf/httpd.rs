@@ -349,6 +349,14 @@ mod sys {
     pub unsafe fn lwip_getpeername(s: c_int, addr: *mut SockaddrIn6, len: *mut u32) -> c_int {
         crate::idf::raw::lwip_getpeername(s, addr.cast(), len)
     }
+
+    /// The own address of the connection, as `lwip_getpeername`
+    ///
+    /// # Safety
+    /// `addr`/`len` writable, `len` the size of `addr`.
+    pub unsafe fn lwip_getsockname(s: c_int, addr: *mut SockaddrIn6, len: *mut u32) -> c_int {
+        crate::idf::raw::lwip_getsockname(s, addr.cast(), len)
+    }
 }
 
 #[cfg(not(target_os = "espidf"))]
@@ -418,6 +426,9 @@ mod sys {
         ESP_FAIL
     }
     pub unsafe fn lwip_getpeername(_: c_int, _: *mut SockaddrIn6, _: *mut u32) -> c_int {
+        -1
+    }
+    pub unsafe fn lwip_getsockname(_: c_int, _: *mut SockaddrIn6, _: *mut u32) -> c_int {
         -1
     }
     pub unsafe fn lwip_close(_: c_int) -> c_int {

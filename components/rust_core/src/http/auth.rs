@@ -319,6 +319,17 @@ pub fn is_private_addr(ip: IpAddr) -> bool {
     }
 }
 
+/// Whether a requester is in the /64 of the miner's own global IPv6 address
+/// `own`, i.e. on the same link: with a public prefix, a LAN client may use
+/// its global address (`<hostname>.local` resolves to all of them).
+pub fn same_link_v6(ip: IpAddr, own: IpAddr) -> bool {
+    let (IpAddr::V6(ip), IpAddr::V6(own)) = (ip, own) else {
+        return false;
+    };
+    // global unicast (2000::/3) only: never for IPv4-mapped addresses
+    own.segments()[0] & 0xe000 == 0x2000 && ip.segments()[..4] == own.segments()[..4]
+}
+
 /// The host of an `Origin` header `http://host[:port][/...]`; `None` for any
 /// other scheme (the device serves http only).
 pub fn origin_host(origin: &[u8]) -> Option<&[u8]> {
@@ -343,19 +354,22 @@ pub fn origin_header(len: usize, value: Option<&[u8]>) -> Option<&[u8]> {
 }
 
 /// Whether a request may use the API: in AP mode always; otherwise the
-/// requester must have a private address (also when the `Origin` names the
+/// requester must have a private address or be on the link of `own_ip`, the
+/// miner's address of the connection (also when the `Origin` names the
 /// device, `localhost` or `*.local`), and an `Origin`, if sent, must name
-/// the device, `localhost`, a `.local` host or a private IPv4 or IPv6 address.
+/// the device, `localhost`, a `.local` host, a private IPv4 or IPv6 address
+/// or an IPv6 address on the link of `own_ip`.
 pub fn network_allowed(
     ap_mode: bool,
     request_ip: IpAddr,
+    own_ip: IpAddr,
     origin: Option<&[u8]>,
     hostname: &[u8],
 ) -> bool {
     if ap_mode {
         return true;
     }
-    if !is_private_addr(request_ip) {
+    if !is_private_addr(request_ip) && !same_link_v6(request_ip, own_ip) {
         return false;
     }
     let Some(origin) = origin else {
@@ -372,7 +386,7 @@ pub fn network_allowed(
             .strip_prefix(b"[")
             .and_then(|h| h.strip_suffix(b"]"))
             .and_then(|h| core::str::from_utf8(h).ok()?.parse::<Ipv6Addr>().ok())
-            .is_some_and(|ip| is_private_v6(&ip))
+            .is_some_and(|ip| is_private_v6(&ip) || same_link_v6(ip.into(), own_ip))
 }
 
 pub(crate) mod api {
@@ -471,6 +485,50 @@ mod tests {
         }
         assert!(!rl.record_failure(5000));
         assert!(rl.blocked(6000) && !rl.blocked(305_000));
+    }
+
+    /// The check without an own IPv6 address.
+    fn network_allowed(ap: bool, ip: IpAddr, origin: Option<&[u8]>, host: &[u8]) -> bool {
+        let own = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+        super::network_allowed(ap, ip, own, origin, host)
+    }
+
+    #[test]
+    fn a_requester_on_the_own_global_ipv6_link_is_on_the_lan() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let check =
+            |peer, own, origin| super::network_allowed(false, ip(peer), ip(own), origin, b"x");
+        let own = "2001:db8:1:2::a";
+        // <hostname>.local, or <hostname>.fritz.box: the FRITZ!Box DNS has the
+        // global address as AAAA record (a GET of the page has no Origin)
+        assert!(check("2001:db8:1:2::b", own, None));
+        assert!(check("2001:db8:1:2::b", own, Some(&b"http://x.local"[..])));
+        // the Origin is still checked
+        assert!(!check(
+            "2001:db8:1:2::b",
+            own,
+            Some(&b"http://evil.example"[..])
+        ));
+        // a page opened by the miner's global address: the same rule
+        let page = |origin| check("2001:db8:1:2::b", own, Some(origin));
+        assert!(page(&b"http://[2001:db8:1:2::a]"[..]));
+        assert!(page(b"http://[2001:db8:1:2::a]:80/x"));
+        assert!(!page(b"http://[2001:db8:1:3::a]"));
+        assert!(!page(b"http://[2606:4700::1]"));
+        assert!(!page(b"https://[2001:db8:1:2::a]"));
+        // not for a connection to another address of the miner
+        let global = Some(&b"http://[2001:db8:1:2::a]"[..]);
+        assert!(!check("192.168.1.6", "192.168.1.5", global));
+        assert!(!check("fd00::2", "fd00::1", global));
+        // the Origin does not admit a requester from outside
+        assert!(!check("2001:db8:1:3::b", own, global));
+        // another /64, also of the same provider prefix
+        assert!(!check("2001:db8:1:3::b", own, None));
+        assert!(!check("2606:4700::1", own, None));
+        // public IPv4 clients, also with IPv4-mapped addresses
+        assert!(!check("8.8.8.8", "192.168.1.5", None));
+        assert!(!check("::ffff:8.8.8.8", "::ffff:192.168.1.5", None));
+        assert!(!check("::1:c0a8:105", "::", None));
     }
 
     #[test]

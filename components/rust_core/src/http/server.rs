@@ -76,11 +76,23 @@ pub fn with_scratch<T>(
     Some(f(req, &mut buf))
 }
 
+/// The address in `addr`; an IPv4 address is IPv4-mapped there.
+fn ip_of(addr: &httpd::SockaddrIn6) -> std::net::IpAddr {
+    // the words are in network byte order
+    let mut b = [0u8; 16];
+    for (d, w) in b.chunks_exact_mut(4).zip(addr.sin6_addr) {
+        d.copy_from_slice(&w.to_ne_bytes());
+    }
+    let v6 = std::net::Ipv6Addr::from(b);
+    v6.to_ipv4_mapped().map_or(v6.into(), Into::into)
+}
+
 /// `is_network_allowed()`: the decision is `http/auth.rs`.
 fn network_allowed(req: &mut Request) -> bool {
     const T: &CStr = c"http_cors";
     let ap_mode = crate::system::ap_state();
     let mut ip = std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+    let mut own = ip;
     if !ap_mode {
         let fd = req.sockfd();
         let mut addr = httpd::SockaddrIn6::default();
@@ -90,13 +102,12 @@ fn network_allowed(req: &mut Request) -> bool {
             log!(Error, T, "Error getting client IP");
             return false;
         }
-        // the words are in network byte order; an IPv4 peer is IPv4-mapped
-        let mut b = [0u8; 16];
-        for (d, w) in b.chunks_exact_mut(4).zip(addr.sin6_addr) {
-            d.copy_from_slice(&w.to_ne_bytes());
+        ip = ip_of(&addr);
+        let mut len = core::mem::size_of::<httpd::SockaddrIn6>() as u32;
+        // SAFETY: addr/len are writable and len is the size of addr
+        if unsafe { httpd::lwip_getsockname(fd, &mut addr, &mut len) } >= 0 {
+            own = ip_of(&addr);
         }
-        let v6 = std::net::Ipv6Addr::from(b);
-        ip = v6.to_ipv4_mapped().map_or(v6.into(), Into::into);
     }
     // an Origin header that does not fit counts as a foreign one
     let origin = req.header(c"Origin", 128);
@@ -105,6 +116,7 @@ fn network_allowed(req: &mut Request) -> bool {
     if crate::http::auth::network_allowed(
         ap_mode,
         ip,
+        own,
         crate::http::auth::origin_header(origin_len, origin.as_deref().map(CStr::to_bytes)),
         hostname.to_bytes(),
     ) {

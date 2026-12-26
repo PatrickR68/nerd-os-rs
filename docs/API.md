@@ -1,6 +1,6 @@
 # NerdQAxe REST API
 
-All endpoints require access from the local network (RFC 1918 private IPs, localhost, `.local` hostnames).
+All endpoints require access from the local network (RFC 1918 private IPs, link-local and unique local IPv6 addresses, localhost, `.local` hostnames). A client with a global IPv6 address counts as local if it is in the same /64 as the miner's own global address of the connection.
 Endpoints that modify state require OTP authentication via `X-TOTP` or `X-OTP-Session` header when OTP is enabled.
 
 Responses are `application/json` unless noted otherwise.
